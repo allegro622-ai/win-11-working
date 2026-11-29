@@ -1,4 +1,4 @@
-name: Windows RDP via Tailscale
+name: Windows RDP via Tailscale (Manual OAuth)
 
 on:
   workflow_dispatch:
@@ -11,15 +11,24 @@ on:
 
 jobs:
   rdp-session:
-    # Use 'windows-latest' (Windows Server 2025 x64) or 'windows-11-arm' (Windows 11 ARM64)
     runs-on: windows-latest
     timeout-minutes: 360
 
     steps:
-      - name: Install and Connect Tailscale
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          choco install tailscale -y --no-progress
+          "C:\Program Files\Tailscale" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Authenticate Tailscale Manually
+        shell: pwsh
+        run: |
+          Start-Service Tailscale -ErrorAction SilentlyContinue
+          Write-Host "=========================================="
+          Write-Host "ACTION REQUIRED: Open the Tailscale login URL below in your browser to authenticate."
+          Write-Host "=========================================="
+          tailscale up --unattended
 
       - name: Create RDP User Account
         shell: pwsh
@@ -33,14 +42,9 @@ jobs:
       - name: Enable Remote Desktop and Configure Firewall
         shell: pwsh
         run: |
-          # Enable RDP in the Windows Registry
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          
-          # Ensure Remote Desktop Services are running
           Set-Service -Name TermService -StartupType Automatic
           Start-Service -Name TermService
-
-          # Allow RDP through Windows Firewall
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           New-NetFirewallRule -DisplayName "Allow RDP TCP 3389" -Direction Inbound -Protocol TCP -LocalPort 3389 -Action Allow -ErrorAction SilentlyContinue
 
