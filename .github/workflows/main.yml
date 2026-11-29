@@ -25,10 +25,41 @@ jobs:
         shell: pwsh
         run: |
           Start-Service Tailscale -ErrorAction SilentlyContinue
-          Write-Host "=========================================="
-          Write-Host "ACTION REQUIRED: Open the Tailscale login URL below in your browser to authenticate."
-          Write-Host "=========================================="
-          tailscale up --unattended
+          Start-Sleep -Seconds 5
+
+          # Start tailscale up in the background so it does not block stdout
+          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+          Start-Process -FilePath $tsExe -ArgumentList "up", "--unattended" -NoNewWindow
+
+          $urlPrinted = $false
+          $timeout = (Get-Date).AddMinutes(10)
+
+          while ((Get-Date) -lt $timeout) {
+            $statusJson = & $tsExe status --json 2>$null
+            if ($statusJson) {
+              $status = $statusJson | ConvertFrom-Json
+
+              if ($status.BackendState -eq "Running") {
+                Write-Host "Tailscale is connected!"
+                break
+              }
+
+              if (-not $urlPrinted -and $status.AuthURL) {
+                Write-Host "=========================================================="
+                Write-Host "ACTION REQUIRED: Open this URL in your browser to log in:"
+                Write-Host $status.AuthURL
+                Write-Host "=========================================================="
+                $urlPrinted = $true
+              }
+            }
+            Start-Sleep -Seconds 3
+          }
+
+          $finalStatus = (& $tsExe status --json | ConvertFrom-Json).BackendState
+          if ($finalStatus -ne "Running") {
+            Write-Error "Tailscale authentication timed out after 10 minutes."
+            exit 1
+          }
 
       - name: Create RDP User Account
         shell: pwsh
