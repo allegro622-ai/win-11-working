@@ -27,7 +27,6 @@ jobs:
           Start-Service Tailscale -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 5
 
-          # Start tailscale up in the background so it does not block stdout
           $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
           Start-Process -FilePath $tsExe -ArgumentList "up", "--unattended" -NoNewWindow
 
@@ -64,6 +63,12 @@ jobs:
       - name: Create RDP User Account
         shell: pwsh
         run: |
+          # Disable Windows password complexity policy to allow RDP / RDP@123456
+          secedit /export /cfg C:\secpol.cfg
+          (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
+          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
+          Remove-Item C:\secpol.cfg -Force
+
           $Username = "RDP"
           $Password = ConvertTo-SecureString "RDP@123456" -AsPlainText -Force
           New-LocalUser -Name $Username -Password $Password -FullName "RDP User" -PasswordNeverExpires
