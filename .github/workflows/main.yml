@@ -1,4 +1,4 @@
-name: RHEL 9.6 VNC via Tailscale (Manual OAuth)
+name: RHEL 9.6 Browser VNC via Tailscale (Manual OAuth)
 
 on:
   workflow_dispatch:
@@ -53,7 +53,15 @@ jobs:
             exit 1
           fi
 
-      - name: Start RHEL 9.6 Container with XFCE and VNC Server
+      - name: Configure Firewall for VNC and Web Interface
+        run: |
+          # Allow noVNC Web Interface (6080) and VNC (5901) over Tailscale
+          sudo ufw allow in on tailscale0 to any port 6080 proto tcp || true
+          sudo ufw allow in on tailscale0 to any port 5901 proto tcp || true
+          sudo iptables -I INPUT -i tailscale0 -p tcp --dport 6080 -j ACCEPT
+          sudo iptables -I INPUT -i tailscale0 -p tcp --dport 5901 -j ACCEPT
+
+      - name: Start RHEL 9.6 Container with XFCE, VNC, and noVNC Web UI
         run: |
           docker run -d --name rhel96-vnc --network host \
             almalinux:9.6 sleep infinity
@@ -63,6 +71,7 @@ jobs:
             dnf config-manager --set-enabled crb && \
             dnf install -y --allowerasing \
               tigervnc-server-minimal \
+              novnc python3-websockify \
               xfce4-session xfwm4 xfdesktop xfce4-panel xfce4-terminal \
               dbus-x11 xorg-x11-fonts-Type1 xorg-x11-fonts-misc dejavu-sans-fonts
 
@@ -71,22 +80,28 @@ jobs:
             echo "RDP@1234" | vncpasswd -f > /root/.vnc/passwd
             chmod 600 /root/.vnc/passwd
 
-            # Start Xvnc on display :1 (port 5901) and launch XFCE
+            # Start Xvnc on display :1 (port 5901)
             nohup Xvnc :1 -geometry 1280x800 -depth 24 \
               -rfbauth /root/.vnc/passwd -rfbport 5901 \
               -SecurityTypes VncAuth > /var/log/xvnc.log 2>&1 &
             sleep 3
+
+            # Start XFCE Desktop
             nohup env DISPLAY=:1 dbus-launch startxfce4 > /var/log/xfce.log 2>&1 &
+
+            # Start noVNC Web Interface on port 6080
+            nohup websockify --web=/usr/share/novnc 6080 localhost:5901 > /var/log/novnc.log 2>&1 &
           '
 
       - name: Display Connection Details
         run: |
           TS_IP=$(tailscale ip -4)
-          echo "=========================================="
-          echo "RHEL 9.6 VNC Ready!"
+          echo "=========================================================="
+          echo "RHEL 9.6 Web Interface Ready!"
+          echo "Browser URL  : http://${TS_IP}:6080/vnc.html"
           echo "VNC Address  : ${TS_IP}:5901"
-          echo "VNC Password : RDP@1234"
-          echo "=========================================="
+          echo "Password     : RDP@1234"
+          echo "=========================================================="
 
       - name: Keep Session Alive
         run: |
