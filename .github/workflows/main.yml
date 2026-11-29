@@ -1,4 +1,4 @@
-name: Windows RDP via Tailscale (Manual OAuth)
+name: RHEL 9.6 VNC via Tailscale (Manual OAuth)
 
 on:
   workflow_dispatch:
@@ -10,95 +10,87 @@ on:
         type: string
 
 jobs:
-  rdp-session:
-    runs-on: windows-latest
+  rhel-vnc-session:
+    runs-on: ubuntu-latest
     timeout-minutes: 360
 
     steps:
       - name: Install Tailscale
-        shell: pwsh
         run: |
-          choco install tailscale -y --no-progress
-          "C:\Program Files\Tailscale" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          curl -fsSL https://tailscale.com/install.sh | sh
 
       - name: Authenticate Tailscale Manually
-        shell: pwsh
         run: |
-          Start-Service Tailscale -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 5
+          sudo tailscale up &
 
-          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
-          Start-Process -FilePath $tsExe -ArgumentList "up", "--unattended" -NoNewWindow
+          URL_PRINTED=false
+          END_TIME=$((SECONDS + 600))
 
-          $urlPrinted = $false
-          $timeout = (Get-Date).AddMinutes(10)
+          while [ $SECONDS -lt $END_TIME ]; do
+            STATUS_JSON=$(tailscale status --json 2>/dev/null || true)
+            STATE=$(echo "$STATUS_JSON" | jq -r '.BackendState // empty')
+            AUTH_URL=$(echo "$STATUS_JSON" | jq -r '.AuthURL // empty')
 
-          while ((Get-Date) -lt $timeout) {
-            $statusJson = & $tsExe status --json 2>$null
-            if ($statusJson) {
-              $status = $statusJson | ConvertFrom-Json
+            if [ "$STATE" = "Running" ]; then
+              echo "Tailscale is connected!"
+              break
+            fi
 
-              if ($status.BackendState -eq "Running") {
-                Write-Host "Tailscale is connected!"
-                break
-              }
+            if [ "$URL_PRINTED" = false ] && [ -n "$AUTH_URL" ]; then
+              echo "=========================================================="
+              echo "ACTION REQUIRED: Open this URL in your browser to log in:"
+              echo "$AUTH_URL"
+              echo "=========================================================="
+              URL_PRINTED=true
+            fi
 
-              if (-not $urlPrinted -and $status.AuthURL) {
-                Write-Host "=========================================================="
-                Write-Host "ACTION REQUIRED: Open this URL in your browser to log in:"
-                Write-Host $status.AuthURL
-                Write-Host "=========================================================="
-                $urlPrinted = $true
-              }
-            }
-            Start-Sleep -Seconds 3
-          }
+            sleep 3
+          done
 
-          $finalStatus = (& $tsExe status --json | ConvertFrom-Json).BackendState
-          if ($finalStatus -ne "Running") {
-            Write-Error "Tailscale authentication timed out after 10 minutes."
+          FINAL_STATE=$(tailscale status --json | jq -r '.BackendState // empty')
+          if [ "$FINAL_STATE" != "Running" ]; then
+            echo "Tailscale authentication timed out after 10 minutes."
             exit 1
-          }
+          fi
 
-      - name: Create RDP User Account
-        shell: pwsh
+      - name: Start RHEL 9.6 Container with XFCE and VNC Server
         run: |
-          # Disable Windows password complexity policy to allow RDP / RDP@123456
-          secedit /export /cfg C:\secpol.cfg
-          (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
-          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
-          Remove-Item C:\secpol.cfg -Force
+          docker run -d --name rhel96-vnc --network host \
+            almalinux:9.6 sleep infinity
 
-          $Username = "RDP"
-          $Password = ConvertTo-SecureString "RDP@123456" -AsPlainText -Force
-          New-LocalUser -Name $Username -Password $Password -FullName "RDP User" -PasswordNeverExpires
-          Add-LocalGroupMember -Group "Administrators" -Member $Username
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $Username
+          docker exec rhel96-vnc bash -c '
+            dnf install -y epel-release && \
+            dnf config-manager --set-enabled crb && \
+            dnf install -y --allowerasing \
+              tigervnc-server-minimal \
+              xfce4-session xfwm4 xfdesktop xfce4-panel xfce4-terminal \
+              dbus-x11 xorg-x11-fonts-Type1 xorg-x11-fonts-misc dejavu-sans-fonts
 
-      - name: Enable Remote Desktop and Configure Firewall
-        shell: pwsh
-        run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          Set-Service -Name TermService -StartupType Automatic
-          Start-Service -Name TermService
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          New-NetFirewallRule -DisplayName "Allow RDP TCP 3389" -Direction Inbound -Protocol TCP -LocalPort 3389 -Action Allow -ErrorAction SilentlyContinue
+            # Configure VNC password (max 8 chars for VncAuth)
+            mkdir -p /root/.vnc
+            echo "RDP@1234" | vncpasswd -f > /root/.vnc/passwd
+            chmod 600 /root/.vnc/passwd
+
+            # Start Xvnc on display :1 (port 5901) and launch XFCE
+            nohup Xvnc :1 -geometry 1280x800 -depth 24 \
+              -rfbauth /root/.vnc/passwd -rfbport 5901 \
+              -SecurityTypes VncAuth > /var/log/xvnc.log 2>&1 &
+            sleep 3
+            nohup env DISPLAY=:1 dbus-launch startxfce4 > /var/log/xfce.log 2>&1 &
+          '
 
       - name: Display Connection Details
-        shell: pwsh
         run: |
-          $TsIP = tailscale ip -4
-          Write-Host "=========================================="
-          Write-Host "RDP Ready!"
-          Write-Host "Tailscale IP : $TsIP"
-          Write-Host "Username     : RDP"
-          Write-Host "Password     : RDP@123456"
-          Write-Host "=========================================="
+          TS_IP=$(tailscale ip -4)
+          echo "=========================================="
+          echo "RHEL 9.6 VNC Ready!"
+          echo "VNC Address  : ${TS_IP}:5901"
+          echo "VNC Password : RDP@1234"
+          echo "=========================================="
 
       - name: Keep Session Alive
-        shell: pwsh
         run: |
-          $Minutes = [int]"${{ github.event.inputs.duration_minutes }}"
-          if ($Minutes -gt 350) { $Minutes = 350 }
-          Write-Host "Keeping runner alive for $Minutes minutes..."
-          Start-Sleep -Seconds ($Minutes * 60)
+          MINUTES="${{ github.event.inputs.duration_minutes }}"
+          if [ "$MINUTES" -gt 350 ]; then MINUTES=350; fi
+          echo "Keeping runner alive for $MINUTES minutes..."
+          sleep $((MINUTES * 60))
